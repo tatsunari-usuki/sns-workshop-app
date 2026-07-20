@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { roles } from "@/lib/roles";
+import type { StreamEvent } from "@/lib/stream";
 
 type ChatMessage = {
   role: "user" | "assistant";
@@ -17,13 +18,39 @@ export default function ChatApp() {
 
   const selectedRole = roles.find((role) => role.id === selectedRoleId)!;
   const messages = messagesByRole[selectedRoleId] ?? [];
+  const lastMessage = messages[messages.length - 1];
+  const isWaitingForFirstToken =
+    isSending && lastMessage?.role === "assistant" && lastMessage.content === "";
 
   async function handleSend() {
     const content = input.trim();
     if (!content || isSending) return;
 
-    const nextMessages: ChatMessage[] = [...messages, { role: "user", content }];
-    setMessagesByRole((prev) => ({ ...prev, [selectedRoleId]: nextMessages }));
+    const requestRoleId = selectedRoleId;
+    const nextMessages: ChatMessage[] = [...(messagesByRole[requestRoleId] ?? []), { role: "user", content }];
+
+    function removeAssistantPlaceholder() {
+      setMessagesByRole((prev) => ({ ...prev, [requestRoleId]: nextMessages }));
+    }
+
+    function appendDelta(delta: string) {
+      setMessagesByRole((prev) => {
+        const roleMessages = prev[requestRoleId] ?? [];
+        const lastIndex = roleMessages.length - 1;
+        if (lastIndex < 0) return prev;
+        const updated = [...roleMessages];
+        updated[lastIndex] = {
+          role: "assistant",
+          content: updated[lastIndex].content + delta,
+        };
+        return { ...prev, [requestRoleId]: updated };
+      });
+    }
+
+    setMessagesByRole((prev) => ({
+      ...prev,
+      [requestRoleId]: [...nextMessages, { role: "assistant", content: "" }],
+    }));
     setInput("");
     setIsSending(true);
     setError(null);
@@ -32,22 +59,53 @@ export default function ChatApp() {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ roleId: selectedRoleId, messages: nextMessages }),
+        body: JSON.stringify({ roleId: requestRoleId, messages: nextMessages }),
       });
 
-      const data = await res.json();
-
-      if (!res.ok) {
+      if (!res.ok || !res.body) {
+        const data = await res.json().catch(() => ({}));
         setError(data.error ?? "エラーが発生しました。");
+        removeAssistantPlaceholder();
         return;
       }
 
-      setMessagesByRole((prev) => ({
-        ...prev,
-        [selectedRoleId]: [...nextMessages, { role: "assistant", content: data.reply }],
-      }));
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let receivedDelta = false;
+      let streamError: string | null = null;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        let newlineIndex = buffer.indexOf("\n");
+        while (newlineIndex !== -1) {
+          const line = buffer.slice(0, newlineIndex);
+          buffer = buffer.slice(newlineIndex + 1);
+          newlineIndex = buffer.indexOf("\n");
+          if (!line) continue;
+
+          const event = JSON.parse(line) as StreamEvent;
+          if (event.type === "delta") {
+            receivedDelta = true;
+            appendDelta(event.text);
+          } else {
+            streamError = event.message;
+          }
+        }
+      }
+
+      if (streamError) {
+        setError(streamError);
+        removeAssistantPlaceholder();
+      } else if (!receivedDelta) {
+        removeAssistantPlaceholder();
+      }
     } catch {
       setError("通信に失敗しました。ネットワークを確認してください。");
+      removeAssistantPlaceholder();
     } finally {
       setIsSending(false);
     }
@@ -105,25 +163,27 @@ export default function ChatApp() {
             </p>
           ) : (
             <ul className="flex flex-col gap-4">
-              {messages.map((message, index) => (
-                <li
-                  key={index}
-                  className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}
-                >
-                  <div
-                    className={`max-w-[80%] whitespace-pre-wrap rounded-2xl px-4 py-2 text-sm ${
-                      message.role === "user"
-                        ? "bg-foreground text-background"
-                        : "bg-black/[.04] dark:bg-white/[.08]"
-                    }`}
+              {messages
+                .filter((message) => message.content !== "")
+                .map((message, index) => (
+                  <li
+                    key={index}
+                    className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}
                   >
-                    {message.content}
-                  </div>
-                </li>
-              ))}
+                    <div
+                      className={`max-w-[80%] whitespace-pre-wrap rounded-2xl px-4 py-2 text-sm ${
+                        message.role === "user"
+                          ? "bg-foreground text-background"
+                          : "bg-black/[.04] dark:bg-white/[.08]"
+                      }`}
+                    >
+                      {message.content}
+                    </div>
+                  </li>
+                ))}
             </ul>
           )}
-          {isSending && (
+          {isWaitingForFirstToken && (
             <p className="mt-4 text-sm text-zinc-500 dark:text-zinc-400">
               {selectedRole.name}が入力中...
             </p>

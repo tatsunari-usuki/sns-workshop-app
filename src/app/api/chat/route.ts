@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { NextRequest, NextResponse } from "next/server";
 import { getRoleById } from "@/lib/roles";
+import { encodeStreamEvent } from "@/lib/stream";
 
 export const runtime = "nodejs";
 
@@ -53,27 +54,46 @@ export async function POST(request: NextRequest) {
   }
 
   const anthropic = new Anthropic({ apiKey });
+  const encoder = new TextEncoder();
 
-  try {
-    const response = await anthropic.messages.create({
-      model: "claude-sonnet-4-5",
-      max_tokens: 1024,
-      system: role.systemPrompt,
-      messages: messages.map((message) => ({
-        role: message.role,
-        content: message.content,
-      })),
-    });
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      try {
+        const messageStream = anthropic.messages.stream({
+          model: "claude-sonnet-4-5",
+          max_tokens: 1024,
+          system: role.systemPrompt,
+          messages: messages.map((message) => ({
+            role: message.role,
+            content: message.content,
+          })),
+        });
 
-    const textBlock = response.content.find((block) => block.type === "text");
-    const reply = textBlock && textBlock.type === "text" ? textBlock.text : "";
+        messageStream.on("text", (textDelta) => {
+          controller.enqueue(encoder.encode(encodeStreamEvent({ type: "delta", text: textDelta })));
+        });
 
-    return NextResponse.json({ reply });
-  } catch (error) {
-    console.error("Anthropic API error", error);
-    return NextResponse.json(
-      { error: "AI応答の取得に失敗しました。しばらくしてから再試行してください。" },
-      { status: 502 },
-    );
-  }
+        await messageStream.finalMessage();
+      } catch (error) {
+        console.error("Anthropic API error", error);
+        controller.enqueue(
+          encoder.encode(
+            encodeStreamEvent({
+              type: "error",
+              message: "AI応答の取得に失敗しました。しばらくしてから再試行してください。",
+            }),
+          ),
+        );
+      } finally {
+        controller.close();
+      }
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-store",
+    },
+  });
 }
