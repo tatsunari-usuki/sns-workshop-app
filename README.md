@@ -26,11 +26,16 @@ npm run dev
 
 [http://localhost:3000](http://localhost:3000) を開き、左側のサイドバーから役割を選んでチャットしてください。
 
+上部ナビゲーションの「動画スタジオ」（[http://localhost:3000/studio](http://localhost:3000/studio)）では、テーマ・想定視聴者・尺を入力するとショート動画（TikTok/Reels/Shorts）のフック・構成案・テロップ台本をAIが生成します。まずは企画フェーズのみの実装で、動画そのものの編集・書き出し機能は今後追加予定です。
+
 ## 構成
 
 - Next.js (App Router) + TypeScript + Tailwind CSS
 - `src/app/api/chat/route.ts`: Anthropic API (`@anthropic-ai/sdk`) を呼び出すサーバーサイドAPIルート。`ANTHROPIC_API_KEY` はサーバー側のみで使用し、クライアントには露出しません。
 - `src/app/ChatApp.tsx`: 役割選択と会話履歴を管理するクライアントコンポーネント。役割ごとに会話履歴を分けて保持します。
+- `src/app/NavBar.tsx`: 「SNS運用アシスタント」「動画スタジオ」間の画面遷移用ナビゲーション。
+- `src/app/studio/`: 動画スタジオ（企画フェーズ）のページとクライアントコンポーネント。
+- `src/app/api/studio/plan/route.ts`: テーマ等を受け取り、Anthropic APIでショート動画の企画案（JSON）を生成するAPIルート。
 
 ## 環境変数
 
